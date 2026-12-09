@@ -22,6 +22,7 @@ class ConvertOptions:
     skip_native: bool = True
     native_min_chars: int = 20
     keep_non_text_patches: bool = True
+    compact: bool = False
     export_text: ExportFormat = "none"
     output_dir: Path | None = None
     recursive: bool = False

@@ -55,6 +55,7 @@ class PdfWorkApp:
         self.skip_native_var = tk.BooleanVar(value=True)
         self.export_md_var = tk.BooleanVar(value=False)
         self.deskew_var = tk.BooleanVar(value=True)
+        self.compact_var = tk.BooleanVar(value=False)
         self.recursive_var = tk.BooleanVar(value=True)
 
         self._build_ui()
@@ -176,6 +177,11 @@ class PdfWorkApp:
             chk_row,
             text="自动去歪斜",
             variable=self.deskew_var,
+        ).pack(side=tk.LEFT, padx=(0, 14))
+        ttk.Checkbutton(
+            chk_row,
+            text="高压缩小体积（黑白文档推荐）",
+            variable=self.compact_var,
         ).pack(side=tk.LEFT)
 
         # 4. Action buttons + progress bar
@@ -285,6 +291,7 @@ class PdfWorkApp:
             dpi=max(72, min(600, dpi)),
             whiten_mode=self.whiten_var.get(),  # type: ignore[arg-type]
             deskew=self.deskew_var.get(),
+            compact=self.compact_var.get(),
             skip_native=self.skip_native_var.get(),
             force=not self.skip_native_var.get(),
             export_text="md" if self.export_md_var.get() else "none",

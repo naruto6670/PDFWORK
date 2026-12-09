@@ -54,26 +54,72 @@ def resolve_cjk_font_path() -> Path | None:
     return None
 
 
-def _encode_image_bytes(image: np.ndarray, *, prefer_lossless: bool = True) -> bytes:
-    """Encode an RGB or grayscale numpy array into compact PNG or JPEG bytes."""
-    if image.ndim == 2:
-        pil_img = Image.fromarray(image, mode="L")
-    elif image.shape[2] == 3:
-        # If R==G==B everywhere (e.g. whitened page), store as 1-channel grayscale to save ~60% space.
-        if prefer_lossless and np.array_equal(image[:, :, 0], image[:, :, 1]) and np.array_equal(
-            image[:, :, 1], image[:, :, 2]
-        ):
-            pil_img = Image.fromarray(image[:, :, 0], mode="L")
-        else:
-            pil_img = Image.fromarray(image, mode="RGB")
-    else:
-        pil_img = Image.fromarray(image[:, :, :3], mode="RGB")
+def _quantize_gray(gray: np.ndarray, levels: int) -> np.ndarray:
+    """Quantize 8-bit grayscale into ``levels`` evenly spaced anti-aliased tones."""
+    if levels <= 2:
+        return np.where(gray > 180, 255, 0).astype(np.uint8)
+    step = 255.0 / float(levels - 1)
+    return np.clip(np.round(gray.astype(np.float32) / step) * step, 0.0, 255.0).astype(np.uint8)
 
+
+def _encode_image_bytes(
+    image: np.ndarray,
+    *,
+    prefer_lossless: bool = True,
+    monochrome_1bit: bool = False,
+    gray_levels: int = 8,
+    jpeg_quality: int = 78,
+) -> bytes:
+    """Encode an RGB or grayscale numpy array into compact PDF-ready image bytes.
+
+    - For 1-bit monochrome output, writes a 1-bit PNG (embedded as bpc=1 Flate, ~30-50 KB/page).
+    - For whitened grayscale output, quantizes to anti-aliased ``gray_levels`` tones and picks
+      whichever of optimized PNG or grayscale JPEG is smaller.
+    - For full-color scans (``prefer_lossless=False``), encodes compact optimized JPEG.
+    """
+    is_gray = image.ndim == 2 or (
+        image.ndim >= 3
+        and np.array_equal(image[:, :, 0], image[:, :, 1])
+        and np.array_equal(image[:, :, 1], image[:, :, 2])
+    )
+
+    if is_gray:
+        gray = image if image.ndim == 2 else image[:, :, 0]
+        if monochrome_1bit:
+            bw = Image.fromarray(np.where(gray > 180, 255, 0).astype(np.uint8), mode="L").convert(
+                "1", dither=Image.Dither.NONE
+            )
+            buf = io.BytesIO()
+            bw.save(buf, format="PNG", optimize=True)
+            return buf.getvalue()
+
+        if prefer_lossless:
+            q_gray = _quantize_gray(gray, gray_levels) if 2 < gray_levels < 256 else gray
+            png_buf = io.BytesIO()
+            Image.fromarray(q_gray, mode="L").save(png_buf, format="PNG", optimize=True)
+            png_bytes = png_buf.getvalue()
+
+            # Compare against grayscale JPEG so photo-heavy pages stay compact too.
+            jpg_buf = io.BytesIO()
+            Image.fromarray(gray, mode="L").save(
+                jpg_buf, format="JPEG", quality=jpeg_quality, optimize=True
+            )
+            jpg_bytes = jpg_buf.getvalue()
+            return png_bytes if len(png_bytes) <= len(jpg_bytes) else jpg_bytes
+
+        jpg_buf = io.BytesIO()
+        Image.fromarray(gray, mode="L").save(
+            jpg_buf, format="JPEG", quality=jpeg_quality, optimize=True
+        )
+        return jpg_buf.getvalue()
+
+    rgb = image[:, :, :3] if image.shape[2] == 4 else image
+    pil_img = Image.fromarray(rgb, mode="RGB")
     buf = io.BytesIO()
     if prefer_lossless:
         pil_img.save(buf, format="PNG", optimize=True)
     else:
-        pil_img.save(buf, format="JPEG", quality=86, optimize=True)
+        pil_img.save(buf, format="JPEG", quality=jpeg_quality, optimize=True)
     return buf.getvalue()
 
 
@@ -311,6 +357,26 @@ def extract_non_text_patches(
     return patches
 
 
+def _downsample_for_embed(
+    image: np.ndarray,
+    *,
+    render_dpi: int,
+    source_dpi: float | None,
+    min_embed_dpi: int = 150,
+) -> np.ndarray:
+    """Avoid bloating PDF size by not embedding pixels beyond the source scan's real DPI."""
+    if source_dpi is None or source_dpi <= 0 or render_dpi <= min_embed_dpi:
+        return image
+    target_dpi = max(float(min_embed_dpi), min(float(render_dpi), float(source_dpi)))
+    if target_dpi >= render_dpi * 0.94:
+        return image
+    scale = target_dpi / float(render_dpi)
+    h, w = image.shape[:2]
+    new_w = max(16, int(round(w * scale)))
+    new_h = max(16, int(round(h * scale)))
+    return cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_AREA)
+
+
 def build_layered_page(
     out_doc: pymupdf.Document,
     page_rect: pymupdf.Rect,
@@ -319,10 +385,24 @@ def build_layered_page(
     *,
     font_path: Path | None,
     prefer_lossless: bool = True,
+    render_dpi: int = 220,
+    source_dpi: float | None = None,
+    monochrome_1bit: bool = False,
+    gray_levels: int = 8,
 ) -> pymupdf.Page:
     """Create a page with the whitened scan image + aligned invisible CJK text layer."""
     out_page = out_doc.new_page(width=page_rect.width, height=page_rect.height)
-    img_bytes = _encode_image_bytes(processed_image, prefer_lossless=prefer_lossless)
+    embed_image = _downsample_for_embed(
+        processed_image,
+        render_dpi=render_dpi,
+        source_dpi=source_dpi,
+    )
+    img_bytes = _encode_image_bytes(
+        embed_image,
+        prefer_lossless=prefer_lossless,
+        monochrome_1bit=monochrome_1bit,
+        gray_levels=gray_levels,
+    )
     out_page.insert_image(out_page.rect, stream=img_bytes)
 
     img_h, img_w = processed_image.shape[:2]

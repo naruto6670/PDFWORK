@@ -59,6 +59,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="白底黑字增强模式：auto（默认柔和保真）/ strong（极净高对比）/ off（保留原图色彩）",
     )
     conv.add_argument(
+        "--compact",
+        action="store_true",
+        help="高压缩小体积模式：白底扫描页以 1-bit 黑白二值流压缩嵌入，大幅缩小 PDF 体积（适合纯黑白文字/书籍）",
+    )
+    conv.add_argument(
         "--no-deskew",
         action="store_true",
         help="关闭轻度歪斜自动纠偏",
@@ -107,6 +112,7 @@ def _run_convert(args: argparse.Namespace) -> int:
         skip_native=not args.force,
         native_min_chars=args.native_min_chars,
         keep_non_text_patches=not args.no_patches,
+        compact=args.compact,
         export_text=args.export_text,
         output_dir=args.output_dir,
         recursive=args.recursive,

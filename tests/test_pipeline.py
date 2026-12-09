@@ -205,3 +205,30 @@ def test_mixed_pdf_smart_passthrough_and_skip_generated(tmp_path: Path) -> None:
     # Batch discovery in tmp_path should only see mixed.pdf, skipping mixed_native.pdf
     discovered = discover_pdf_files([tmp_path], recursive=False, skip_generated=True)
     assert discovered == [mixed_pdf.resolve()]
+
+
+def test_compact_mode_uses_1bit_and_reduces_size(tmp_path: Path) -> None:
+    src_pdf = tmp_path / "dense_scan.pdf"
+    _create_scanned_pdf(
+        src_pdf,
+        [
+            "高压缩小体积模式测试",
+            "Compact 1-Bit PDF Compression 2026",
+            "白底黑字压缩后体积显著下降",
+        ],
+    )
+    res_std = convert_pdf_file(
+        src_pdf,
+        ConvertOptions(mode="layered", dpi=200, compact=False, output_dir=tmp_path / "std"),
+    )
+    res_cmp = convert_pdf_file(
+        src_pdf,
+        ConvertOptions(mode="layered", dpi=200, compact=True, output_dir=tmp_path / "cmp"),
+    )
+    assert res_std.ok and res_cmp.ok
+    assert res_cmp.output_pdf.stat().st_size < res_std.output_pdf.stat().st_size
+
+    with pymupdf.open(str(res_cmp.output_pdf)) as doc:
+        info = doc[0].get_image_info(xrefs=False)[0]
+        assert info["bpc"] == 1
+        assert "2026" in doc[0].get_text("text")

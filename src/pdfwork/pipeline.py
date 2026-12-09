@@ -18,7 +18,11 @@ from pdfwork.pdf_builder import (
     resolve_cjk_font_path,
     save_optimized_pdf,
 )
-from pdfwork.pdf_inspector import extract_clean_text, is_native_text_page
+from pdfwork.pdf_inspector import (
+    extract_clean_text,
+    inspect_page_raster_info,
+    is_native_text_page,
+)
 from pdfwork.preprocess import preprocess_page_image
 from pdfwork.text_exporter import export_document_text
 
@@ -140,6 +144,7 @@ def convert_pdf_file(
                 )
                 status = f"第 {idx + 1}/{total_pages} 页：保留已有原生文字"
             else:
+                raster_info = inspect_page_raster_info(src_page)
                 rgb_img = _render_page_to_rgb(src_page, dpi=opts.dpi)
                 processed, skew_angle = preprocess_page_image(
                     rgb_img,
@@ -161,6 +166,10 @@ def convert_pdf_file(
                         dpi=opts.dpi,
                     )
                 else:
+                    use_1bit = opts.whiten_mode != "off" and (
+                        opts.compact or raster_info.is_monochrome_1bit
+                    )
+                    gray_levels = 4 if opts.whiten_mode == "strong" else 8
                     build_layered_page(
                         out_doc,
                         src_page.rect,
@@ -168,6 +177,10 @@ def convert_pdf_file(
                         lines,
                         font_path=font_path,
                         prefer_lossless=(opts.whiten_mode != "off"),
+                        render_dpi=opts.dpi,
+                        source_dpi=raster_info.effective_dpi,
+                        monochrome_1bit=use_1bit,
+                        gray_levels=gray_levels,
                     )
 
                 result.ocr_pages += 1
