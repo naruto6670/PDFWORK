@@ -100,6 +100,13 @@ def _build_parser() -> argparse.ArgumentParser:
     # gui subcommand
     subparsers.add_parser("gui", help="启动桌面拖拽图形界面")
 
+    # web subcommand
+    web = subparsers.add_parser("web", help="启动本地/远程 AI 错题管理系统 Web 服务")
+    web.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1，远程访问填 0.0.0.0）")
+    web.add_argument("--port", type=int, default=8765, help="监听端口（默认 8765）")
+    web.add_argument("--data-dir", type=Path, default=None, help="错题数据与配置文件目录（默认 ./data）")
+    web.add_argument("--no-browser", action="store_true", help="启动后不自动打开系统浏览器")
+
     return parser
 
 
@@ -159,6 +166,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         from pdfwork.gui import main as gui_main
 
         gui_main()
+        return 0
+    if args.command == "web":
+        from pdfwork.mistake.server import run_server
+
+        run_server(
+            host=args.host,
+            port=args.port,
+            data_dir=args.data_dir,
+            open_browser=not args.no_browser,
+        )
         return 0
     if args.command == "convert":
         return _run_convert(args)

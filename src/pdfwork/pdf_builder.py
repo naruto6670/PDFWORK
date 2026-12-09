@@ -41,6 +41,7 @@ def resolve_cjk_font_path() -> Path | None:
             Path("/usr/share/fonts/opentype/noto"),
             Path("/usr/share/fonts/truetype/noto"),
             Path("/usr/share/fonts/truetype/wqy"),
+            Path("/usr/share/fonts/truetype/droid"),
         ]
     )
 

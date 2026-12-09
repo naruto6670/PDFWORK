@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PDFWork — AI 错题管理系统</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Auth Overlay (only shown when PDFWORK_ACCESS_PASSWORD is set) -->
+  <div id="auth-overlay" class="modal-backdrop hidden">
+    <div class="auth-card">
+      <h2>PDFWork 错题管理系统</h2>
+      <p class="muted">服务端已启用远程访问密码保护，请输入密码继续。</p>
+      <form id="auth-form">
+        <input id="auth-password" type="password" placeholder="输入访问密码..." autocomplete="current-password" required />
+        <button type="submit" class="btn btn-primary full-width">解锁进入</button>
+      </form>
+      <div id="auth-error" class="error-text"></div>
+    </div>
+  </div>
+
+  <!-- Top Navigation -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-logo">PW</span>
+      <div>
+        <div class="brand-title">PDFWork AI 错题本</div>
+        <div class="brand-sub">高数 · 线代 · 英语 · 电子专业课</div>
+      </div>
+    </div>
+
+    <nav class="nav-tabs" id="nav-tabs">
+      <button class="nav-tab active" data-tab="ingest">错题入库</button>
+      <button class="nav-tab" data-tab="bank">错题库 &amp; 组卷 <span id="badge-total" class="badge">0</span></button>
+      <button class="nav-tab" data-tab="review">今日复习 <span id="badge-due" class="badge badge-warn">0</span></button>
+      <button class="nav-tab" data-tab="settings">AI 与设置</button>
+    </nav>
+
+    <div class="topbar-actions">
+      <button id="btn-logout" class="btn btn-ghost btn-sm hidden">退出登录</button>
+    </div>
+  </header>
+
+  <main class="main-wrap">
+    <!-- ==================== TAB 1: INGEST ==================== -->
+    <section id="tab-ingest" class="tab-panel active">
+      <div class="ingest-grid">
+        <!-- Left: PDF Bookshelf -->
+        <aside class="panel shelf-panel">
+          <div class="panel-header">
+            <h3>PDF 习题书架</h3>
+          </div>
+          <div class="shelf-actions">
+            <label class="btn btn-primary btn-sm full-width file-btn">
+              上传 PDF 习题
+              <input id="input-pdf-upload" type="file" accept=".pdf" hidden />
+            </label>
+            <div class="link-row">
+              <input id="input-pdf-link" type="text" placeholder="或填入本机 PDF 路径..." />
+              <button id="btn-pdf-link" class="btn btn-secondary btn-sm">关联</button>
+            </div>
+            <select id="upload-doc-subject" class="input-sm"></select>
+          </div>
+          <div id="doc-list" class="doc-list">
+            <div class="empty-hint">暂未导入 PDF，可上传、关联本机路径，或直接在右侧粘贴截图入库。</div>
+          </div>
+        </aside>
+
+        <!-- Center: Interactive PDF Crop Canvas -->
+        <section class="panel canvas-panel">
+          <div class="canvas-toolbar">
+            <div class="tool-group">
+              <button id="btn-prev-page" class="btn btn-secondary btn-sm">上一页</button>
+              <span class="page-jump">
+                第 <input id="input-page-num" type="number" min="1" value="1" /> / <span id="span-page-total">0</span> 页
+              </span>
+              <button id="btn-next-page" class="btn btn-secondary btn-sm">下一页</button>
+            </div>
+
+            <div class="tool-group">
+              <label class="toggle-chip">
+                <input id="chk-preview-whiten" type="checkbox" checked />
+                白底净化
+              </label>
+              <button id="btn-auto-split" class="btn btn-secondary btn-sm" title="使用本地 OCR 自动识别本页题号区块">
+                自动识别题号框
+              </button>
+            </div>
+
+            <div class="tool-group">
+              <div class="segmented" id="crop-target-switch">
+                <button class="seg-btn active" data-target="question">框选题干</button>
+                <button class="seg-btn" data-target="answer">框选答案</button>
+              </div>
+              <button id="btn-clear-boxes" class="btn btn-ghost btn-sm">清空框</button>
+            </div>
+          </div>
+
+          <div class="canvas-stage" id="canvas-stage">
+            <div id="canvas-placeholder" class="canvas-placeholder">
+              <p>从左侧选择或上传一份 PDF 习题，即可在画布上<strong>按住鼠标拖拽框选错题</strong>（支持跨页/双栏多框自动拼接）。</p>
+              <p class="muted">也可以直接按 <code>Ctrl + V</code> 粘贴截图或手机拍照快速入库。</p>
+            </div>
+            <div id="crop-wrapper" class="crop-wrapper hidden">
+              <img id="pdf-preview-img" alt="PDF 页面预览" draggable="false" />
+              <div id="crop-overlay" class="crop-overlay"></div>
+            </div>
+          </div>
+
+          <div class="box-summary-bar">
+            <span>题干框：<strong id="count-q-boxes">0</strong> 个（支持跨页累计）</span>
+            <span>原书答案框：<strong id="count-a-boxes">0</strong> 个</span>
+            <span id="auto-split-hint" class="muted"></span>
+          </div>
+        </section>
+
+        <!-- Right: Paste & Metadata Form -->
+        <aside class="panel meta-panel">
+          <div class="panel-header">
+            <h3>错题信息与入库</h3>
+          </div>
+
+          <!-- Quick Paste / Photo Box -->
+          <div class="paste-card" id="paste-zone">
+            <div class="paste-header">
+              <strong>快捷截图 / 拍照入库</strong>
+              <span class="muted">支持 Ctrl+V 直接粘贴</span>
+            </div>
+            <div class="paste-btns">
+              <label class="btn btn-secondary btn-sm file-btn">
+                选题干图/拍照
+                <input id="input-paste-q" type="file" accept="image/*" hidden />
+              </label>
+              <label class="btn btn-secondary btn-sm file-btn">
+                选答案图(可选)
+                <input id="input-paste-a" type="file" accept="image/*" hidden />
+              </label>
+              <button id="btn-clear-paste" class="btn btn-ghost btn-sm hidden">清除</button>
+            </div>
+            <div id="paste-preview" class="paste-preview hidden"></div>
+          </div>
+
+          <form id="ingest-form" class="form-stack">
+            <label>
+              <span>科目</span>
+              <select id="form-subject" required></select>
+            </label>
+            <label>
+              <span>章节 / 专题（可选，AI 解析可自动补全）</span>
+              <input id="form-chapter" type="text" placeholder="如：中值定理 / 运放电路 / 阅读理解" />
+            </label>
+            <label>
+              <span>知识点标签（逗号分隔）</span>
+              <input id="form-tags" type="text" placeholder="如：泰勒展开, 洛必达" />
+            </label>
+            <div class="two-col">
+              <label>
+                <span>错因</span>
+                <select id="form-reason"></select>
+              </label>
+              <label>
+                <span>难度 (1-5)</span>
+                <select id="form-difficulty">
+                  <option value="1">1 - 简单</option>
+                  <option value="2">2 - 较易</option>
+                  <option value="3" selected>3 - 中等</option>
+                  <option value="4">4 - 较难</option>
+                  <option value="5">5 - 压轴</option>
+                </select>
+              </label>
+            </div>
+            <label>
+              <span>个人复盘备注（可选）</span>
+              <textarea id="form-note" rows="2" placeholder="记录当时卡壳的地方..."></textarea>
+            </label>
+            <label class="checkbox-line">
+              <input id="form-whiten" type="checkbox" checked />
+              <span>裁剪/拍照自动漂白为纯白底黑字</span>
+            </label>
+
+            <div class="submit-row">
+              <button type="button" id="btn-save-mistake" class="btn btn-primary">保存入库</button>
+              <button type="button" id="btn-save-and-ai" class="btn btn-accent">入库并 AI 解析</button>
+            </div>
+          </form>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: BANK & EXPORT ==================== -->
+    <section id="tab-bank" class="tab-panel">
+      <div class="stats-strip" id="stats-strip"></div>
+
+      <div class="panel filter-bar">
+        <select id="filter-subject"></select>
+        <select id="filter-reason"></select>
+        <select id="filter-mastery">
+          <option value="">全部熟练度</option>
+          <option value="new">新入库</option>
+          <option value="learning">复习中</option>
+          <option value="mastered">已掌握</option>
+        </select>
+        <input id="filter-query" type="search" placeholder="搜索题干关键词、章节、标签、笔记..." />
+        <button id="btn-filter-search" class="btn btn-secondary btn-sm">筛选</button>
+      </div>
+
+      <div class="batch-bar">
+        <label class="checkbox-line">
+          <input id="chk-select-all" type="checkbox" />
+          <span>全选当前列表（已选 <strong id="selected-count">0</strong> 题）</span>
+        </label>
+        <div class="batch-actions">
+          <input id="export-title" type="text" placeholder="自定义卷名（可选）" class="input-sm" />
+          <button id="btn-export-questions" class="btn btn-primary btn-sm">导出无答案重做卷 PDF</button>
+          <button id="btn-export-answers" class="btn btn-secondary btn-sm">导出配套解析卷 PDF</button>
+        </div>
+      </div>
+
+      <div id="mistake-grid" class="mistake-grid"></div>
+    </section>
+
+    <!-- ==================== TAB 3: REVIEW (SM-2) ==================== -->
+    <section id="tab-review" class="tab-panel">
+      <div class="review-header panel">
+        <div class="tool-group">
+          <select id="review-subject"></select>
+          <button id="btn-refresh-review" class="btn btn-secondary btn-sm">刷新队列</button>
+        </div>
+        <div class="review-progress-text">
+          待复习：<strong id="review-remaining">0</strong> 题
+        </div>
+      </div>
+
+      <div id="review-empty" class="panel review-empty hidden">
+        <h3>今日待复习错题已全部清空！</h3>
+        <p class="muted">可以去「错题入库」收录新错题，或去「错题库」勾选题目导出重做卷。</p>
+      </div>
+
+      <div id="review-card" class="panel review-card hidden">
+        <div class="review-meta-row" id="review-meta"></div>
+        <div class="review-q-box">
+          <img id="review-q-img" alt="错题题干" />
+          <div id="review-q-text" class="fallback-text hidden"></div>
+        </div>
+
+        <div id="review-reveal-bar" class="review-reveal-bar">
+          <button id="btn-show-answer" class="btn btn-primary btn-lg">显示答案与解析</button>
+        </div>
+
+        <div id="review-answer-area" class="review-answer-area hidden">
+          <div id="review-a-img-wrap" class="answer-section hidden">
+            <h4>原书参考答案</h4>
+            <img id="review-a-img" alt="原书答案" />
+          </div>
+          <div id="review-ai-wrap" class="answer-section hidden">
+            <h4>AI 分步解析</h4>
+            <div id="review-ai-md" class="markdown-body"></div>
+          </div>
+          <div id="review-note-wrap" class="answer-section hidden">
+            <h4>个人复盘笔记</h4>
+            <div id="review-note-text" class="note-box"></div>
+          </div>
+
+          <div class="rating-bar">
+            <button class="btn btn-danger rating-btn" data-rating="again">忘了（明天重来）</button>
+            <button class="btn btn-warn rating-btn" data-rating="hard">模糊（温和巩固）</button>
+            <button class="btn btn-success rating-btn" data-rating="good">掌握（拉长间隔）</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: AI & SETTINGS ==================== -->
+    <section id="tab-settings" class="tab-panel">
+      <div class="settings-grid">
+        <section class="panel">
+          <div class="panel-header">
+            <h3>多厂商 AI 模型配置（视觉 + 文本双槽位）</h3>
+          </div>
+          <p class="muted">
+            API Key 仅保存在服务端本地 <code>data/ai_config.json</code>（已加入 .gitignore）。推荐把<strong>视觉槽位</strong>配给多模态模型（如 Qwen-VL / Gemini / GLM-4V / Ollama Qwen2.5-VL）识公式电路图，把<strong>文本槽位</strong>配给高性价比推理模型（如 DeepSeek）用于多轮追问。
+          </p>
+
+          <div class="slot-selector-bar">
+            <label>
+              <span>视觉看图槽位（识公式/电路图）</span>
+              <select id="slot-vision"></select>
+            </label>
+            <label>
+              <span>纯文本推理槽位（多轮追问/英语）</span>
+              <select id="slot-text"></select>
+            </label>
+          </div>
+
+          <div class="preset-bar">
+            <select id="preset-select"></select>
+            <button id="btn-add-preset" class="btn btn-secondary btn-sm">从模板添加</button>
+            <button id="btn-add-custom" class="btn btn-ghost btn-sm">添加自定义</button>
+            <button id="btn-save-ai-config" class="btn btn-primary btn-sm">保存全部配置</button>
+          </div>
+
+          <div id="provider-list" class="provider-list"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <h3>科目与错因标签管理</h3>
+          </div>
+          <div class="sub-manage">
+            <h4>科目列表</h4>
+            <div id="subject-manage-list" class="chip-list"></div>
+            <div class="inline-form">
+              <input id="new-subject-name" type="text" placeholder="新增科目名（如：信号与系统）" />
+              <input id="new-subject-color" type="color" value="#0ea5e9" />
+              <button id="btn-add-subject" class="btn btn-secondary btn-sm">添加科目</button>
+            </div>
+          </div>
+
+          <div class="sub-manage" style="margin-top: 20px;">
+            <h4>错因选项（每行一个）</h4>
+            <textarea id="textarea-error-reasons" rows="7"></textarea>
+            <button id="btn-save-reasons" class="btn btn-secondary btn-sm" style="margin-top: 8px;">保存错因列表</button>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== DETAIL MODAL ==================== -->
+  <div id="detail-modal" class="modal-backdrop hidden">
+    <div class="detail-dialog">
+      <div class="detail-header">
+        <div>
+          <span id="detail-subject-badge" class="pill"></span>
+          <strong id="detail-title">错题详情</strong>
+        </div>
+        <div class="tool-group">
+          <button id="btn-detail-delete" class="btn btn-danger btn-sm">删除错题</button>
+          <button id="btn-detail-close" class="btn btn-ghost btn-sm">关闭 ✕</button>
+        </div>
+      </div>
+
+      <div class="detail-body">
+        <div class="detail-left">
+          <div class="detail-block">
+            <div class="block-head">
+              <h4>题干（白底切图）</h4>
+              <span id="detail-source-info" class="muted"></span>
+            </div>
+            <div class="white-img-frame">
+              <img id="detail-q-img" alt="题干图" />
+            </div>
+          </div>
+
+          <div class="detail-block">
+            <div class="block-head">
+              <h4>原书参考答案</h4>
+              <label class="btn btn-secondary btn-sm file-btn">
+                上传/替换答案图
+                <input id="input-detail-answer-img" type="file" accept="image/*" hidden />
+              </label>
+            </div>
+            <div id="detail-a-img-frame" class="white-img-frame hidden">
+              <img id="detail-a-img" alt="答案图" />
+            </div>
+            <div id="detail-no-a-hint" class="muted">暂未绑定原书答案图，可上传或使用右侧 AI 解析。</div>
+          </div>
+
+          <div class="detail-block">
+            <div class="block-head">
+              <h4>分类与复盘笔记</h4>
+              <button id="btn-detail-save-meta" class="btn btn-primary btn-sm">保存修改</button>
+            </div>
+            <div class="form-stack">
+              <div class="two-col">
+                <label><span>科目</span><select id="detail-subject"></select></label>
+                <label><span>章节</span><input id="detail-chapter" type="text" /></label>
+              </div>
+              <div class="two-col">
+                <label><span>错因</span><select id="detail-reason"></select></label>
+                <label><span>标签（逗号分隔）</span><input id="detail-tags" type="text" /></label>
+              </div>
+              <label>
+                <span>个人复盘笔记</span>
+                <textarea id="detail-note" rows="3" placeholder="记录本题关键突破口与易错点..."></textarea>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="detail-right">
+          <div class="detail-block">
+            <div class="block-head">
+              <h4>AI 分步解析（支持 LaTeX 公式）</h4>
+              <button id="btn-detail-ai-analyze" class="btn btn-accent btn-sm">一键 AI 看图解析</button>
+            </div>
+            <div id="detail-ai-status" class="muted"></div>
+            <div id="detail-ai-md" class="markdown-body ai-scroll"></div>
+          </div>
+
+          <div class="detail-block chat-block">
+            <div class="block-head">
+              <h4>针对本题多轮追问</h4>
+              <button id="btn-clear-chat" class="btn btn-ghost btn-sm">清空对话</button>
+            </div>
+            <div id="detail-chat-log" class="chat-log"></div>
+            <form id="detail-chat-form" class="chat-form">
+              <input id="detail-chat-input" type="text" placeholder="哪里没看懂？比如：为什么第三步可以洛必达 / 这个运放虚短条件怎么用..." />
+              <label class="toggle-chip" title="勾选后附带题目原图发给视觉模型，不勾选走更省钱的文本模型">
+                <input id="chk-chat-attach-img" type="checkbox" />
+                附图
+              </label>
+              <button type="submit" class="btn btn-primary btn-sm">发送</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

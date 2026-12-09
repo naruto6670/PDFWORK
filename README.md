@@ -54,7 +54,7 @@ uv sync
 > uv sync --default-index https://pypi.tuna.tsinghua.edu.cn/simple
 > ```
 
-### 使用方式 1：桌面拖拽窗口（推荐日常使用）
+### 使用方式 1：桌面拖拽窗口（扫描 PDF 净化转换）
 
 直接双击项目根目录的 `启动工具.bat`，或在终端执行：
 
@@ -62,9 +62,32 @@ uv sync
 uv run pdfwork-gui
 ```
 
-支持直接将单个/多个 PDF 文件或整个文件夹拖入窗口，支持切换模式、调整漂白强度与 DPI、勾选同步导出 `.md`，以及中途停止。
+支持直接将单个/多个 PDF 文件或整个文件夹拖入窗口，支持切换模式、调整漂白强度与 DPI、勾选同步导出 `.md`、高压缩小体积模式，以及中途停止。
 
-### 使用方式 2：命令行 (CLI)
+### 使用方式 2：AI 错题管理系统（本地 / 远程 Web）
+
+面向**高等数学、线性代数、英语、电子专业课**的本地/远程错题管理 Web 应用，复用 PDFWork 漂白与 OCR 引擎：
+- **混合入库**：网页翻阅白底净化后的 PDF，鼠标拖框选错题（支持跨页/双栏多框合并、题干与原书答案分别框选）、一键自动识别题号框，或直接 `Ctrl+V` 粘贴截图/拍照入库；
+- **多厂商 AI 双槽位**：支持 DeepSeek / 通义千问 Qwen-VL / 智谱 GLM-4V / Kimi / 硅基流动 / Google Gemini / OpenAI / Anthropic Claude / 本地 Ollama，可将「看图识公式/电路图」与「纯文本追问」分配给不同模型，并渲染 KaTeX 数学公式；
+- **遗忘曲线复习 & 白底组卷**：内置 SM-2 复习队列，支持按科目/章节/错因筛选并一键导出**无答案白底重做卷 PDF** 与 **配套解析卷 PDF**。
+
+**Windows 本机启动**：双击根目录 `启动错题本.bat`，或在终端执行：
+
+```powershell
+uv run pdfwork web
+```
+
+**Linux / WSL2 注册为 `systemd` 系统服务（支持平板/手机/Tailscale 远程访问）**：
+
+```bash
+git clone https://github.com/naruto6670/PDFWORK.git ~/PDFWORK
+cd ~/PDFWORK
+bash deploy/install-linux-service.sh --port 8765 --password "你的访问密码" --mirror
+```
+
+> 个人数据、导入的 PDF、单题切图、SQLite 数据库与 AI 密钥均保存在 `data/` 目录（已在 `.gitignore` 排除，不会提交到 Git）。
+
+### 使用方式 3：命令行 (CLI)
 
 ```powershell
 # 查看帮助
