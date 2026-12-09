@@ -1,0 +1,134 @@
+# PDFWork — 轻量级扫描 PDF 转原生 PDF 工具
+
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-blue.svg)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Platform: Windows](https://img.shields.io/badge/Platform-Windows-0078D6.svg)](#)
+
+一款 **Windows 原生、纯 CPU 轻量运行** 的 PDF 转换工具，将图片扫描件（中英混排、灰底阴影、折痕、轻度歪斜、双栏论文、表格、数学公式）批量转换为 **白底黑字、字符可选中复制、AI 可直接读取正文** 的原生 PDF。
+
+## 核心特性
+
+- **双转换模式**：
+  - **`layered`（默认推荐）**：对扫描页做光照均衡漂白（去除灰底与折痕阴影，保持平滑抗锯齿白底黑字）和轻度纠偏，叠加宽度对齐的透明 CJK 原生文字层；100% 保留数学公式、插图与表格原貌，同时支持顺畅划词、搜索与复制。
+  - **`vector`（纯矢量重建）**：在纯白底板上重绘原生黑色矢量正文，并自动将未落入文本识别框的数学公式、插图与表格线框裁剪为干净白底贴片贴回原位。
+- **混合 PDF 智能直通**：自动检测每一页是否已具备足够原生文字，已有原生文字的页面原样复制不降质（传入 `--force` 可强制重识别）。
+- **双栏版面阅读顺序重排**：自动识别双栏文档中的中缝与通栏标题/页脚，按“标题 → 左栏 → 右栏 → 页脚”自然顺序排布隐藏文字层与导出文本。
+- **一键导出 AI 纯文本**：支持同步输出同名 `.md` 或 `.txt` 文件，直接投喂给大模型或知识库。
+- **纯 CPU 轻量无痛部署**：基于 `PyMuPDF` + `RapidOCR (ONNX Runtime)` + `OpenCV`，**无需安装 Tesseract、Poppler、Ghostscript 或 PyTorch**。首次运行自动下载数十 MB 轻量 ONNX OCR 模型到本地缓存，之后全程离线运行。
+- **CLI + 桌面拖拽双入口**：提供完整命令行工具与极简 Windows 拖拽小窗口，支持直接拖入多个 PDF 或文件夹批量处理。
+
+## 工作流程
+
+```mermaid
+flowchart TD
+    A["输入 PDF / 文件夹"] --> B["检测页面是否已有原生文字"]
+    B -- "已有足够原生文字 (且未开启 --force)" --> C["原样直通复制到输出 PDF"]
+    B -- "图片扫描页" --> D["PyMuPDF 高清渲染"]
+    D --> E["光照均衡漂白 (白底黑字) + 轻度纠偏"]
+    E --> F["RapidOCR (ONNX CPU) 识别 + 双栏顺序重排"]
+    F --> G{"转换模式"}
+    G -- "layered (默认)" --> H["白底增强底图 + 透明对齐 CJK 文字层"]
+    G -- "vector (可选)" --> I["纯白底原生矢量黑字 + 公式/插图贴片"]
+    C & H & I --> J["字体子集化 + deflate 压缩保存 *_native.pdf"]
+    F --> K["可选同步导出 .md / .txt 供 AI 读取"]
+```
+
+## 快速开始
+
+### 环境要求
+
+- Windows 10 / 11（其他平台亦可通过 CLI 运行）
+- Python `>= 3.12`
+- [`uv`](https://docs.astral.sh/uv/) 包管理器
+
+### 安装依赖
+
+```powershell
+git clone https://github.com/naruto6670/PDFWORK.git
+cd PDFWORK
+uv sync
+```
+
+> 国内网络环境下可指定镜像源加速安装：
+> ```powershell
+> uv sync --default-index https://pypi.tuna.tsinghua.edu.cn/simple
+> ```
+
+### 使用方式 1：桌面拖拽窗口（推荐日常使用）
+
+直接双击项目根目录的 `启动工具.bat`，或在终端执行：
+
+```powershell
+uv run pdfwork-gui
+```
+
+支持直接将单个/多个 PDF 文件或整个文件夹拖入窗口，支持切换模式、调整漂白强度与 DPI、勾选同步导出 `.md`，以及中途停止。
+
+### 使用方式 2：命令行 (CLI)
+
+```powershell
+# 查看帮助
+uv run pdfwork --help
+uv run pdfwork convert --help
+
+# 默认模式（白底增强 + 隐藏文字层），在原文件同目录输出 *_native.pdf（不覆盖原文件）
+uv run pdfwork convert ./scanned.pdf
+
+# 批量递归转换整个目录，并同步导出 .md 供 AI 直接读取
+uv run pdfwork convert ./docs --recursive --export md
+
+# 纯矢量重建模式（强力漂白 + 保留公式/插图贴片）
+uv run pdfwork convert ./paper.pdf --mode vector --whiten strong
+
+# 输出到指定目录，并强制重识别已有原生文字的页面
+uv run pdfwork convert ./mixed.pdf --output-dir ./out --force
+
+# 通过子命令启动图形界面
+uv run pdfwork gui
+```
+
+### 常用 CLI 参数说明
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--mode` | `layered` | `layered`（白底增强+隐藏文字层）/ `vector`（纯矢量正文+非文本贴片） |
+| `--whiten` | `auto` | `auto`（柔和去阴影）/ `strong`（极净高对比）/ `off`（保留原图色彩） |
+| `--dpi` | `220` | 扫描页渲染清晰度（范围 `72`–`600`） |
+| `--export` | `none` | `none` / `md` / `txt`，同步导出纯文本供 AI 读取 |
+| `--no-deskew` | 关闭 | 禁用自动轻度歪斜纠偏 |
+| `--no-patches` | 关闭 | 仅 `vector` 模式下禁用公式/插图贴片保留 |
+| `--force` | 关闭 | 强制重识别已有原生文字的页面 |
+| `--output-dir` | 原目录 | 指定输出目录（默认同目录输出 `*_native.pdf`） |
+| `--recursive`, `-r` | 关闭 | 输入为文件夹时递归扫描子目录（自动跳过 `*_native.pdf`） |
+
+## 开发与测试
+
+```powershell
+uv sync --extra dev
+uv run pytest -v
+```
+
+## 项目结构
+
+```text
+PDFWORK/
+├── pyproject.toml            # 项目配置与依赖声明
+├── 启动工具.bat               # Windows 一键双击无黑框启动脚本
+├── src/pdfwork/
+│   ├── config.py             # 转换配置与统计数据结构
+│   ├── pdf_inspector.py      # 原生文字页 vs 扫描页智能分类
+│   ├── preprocess.py         # 光照均衡白底增强与轻度纠偏
+│   ├── ocr_engine.py         # RapidOCR 封装与双栏阅读顺序重排
+│   ├── pdf_builder.py        # 双层 / 纯矢量 PDF 重建与字体子集化
+│   ├── text_exporter.py      # Markdown / TXT 导出器
+│   ├── pipeline.py           # 批量目录扫描与端到端转换流水线
+│   ├── cli.py                # 命令行入口 (pdfwork)
+│   └── gui.py                # Tkinter + tkinterdnd2 桌面拖拽界面 (pdfwork-gui)
+└── tests/
+    ├── test_preprocess.py    # 图像漂白、纠偏与双栏排序单元测试
+    └── test_pipeline.py      # 端到端集成测试
+```
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。

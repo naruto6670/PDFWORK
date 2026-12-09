@@ -1,0 +1,53 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pdfwork"
+version = "0.1.0"
+description = "Lightweight scanned PDF to clean native PDF converter (white background, crisp black text, selectable & AI-readable)."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+keywords = ["pdf", "ocr", "rapidocr", "pymupdf", "scanned-pdf", "searchable-pdf", "chinese-ocr"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: End Users/Desktop",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Graphics :: Capture :: Scanners",
+    "Topic :: Text Processing :: General",
+]
+dependencies = [
+    "pymupdf>=1.24.0",
+    "rapidocr>=2.0.0",
+    "onnxruntime>=1.18.0",
+    "opencv-python-headless>=4.10.0",
+    "numpy>=1.26.0",
+    "pillow>=10.0.0",
+    "tkinterdnd2>=0.4.2",
+]
+
+[project.urls]
+Homepage = "https://github.com/naruto6670/PDFWORK"
+Repository = "https://github.com/naruto6670/PDFWORK"
+Issues = "https://github.com/naruto6670/PDFWORK/issues"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+pdfwork = "pdfwork.cli:main"
+pdfwork-gui = "pdfwork.gui:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pdfwork"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
