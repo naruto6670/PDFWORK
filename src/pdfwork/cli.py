@@ -97,6 +97,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="当输入包含目录时，递归扫描子目录中的 PDF",
     )
 
+    conv.add_argument(
+        "--performance", choices=("auto", "cpu", "eco"), default="auto",
+        help="auto 优先 CUDA，cpu 均衡模式，eco 节能模式",
+    )
+    conv.add_argument("--ocr-threads", type=int, help="OCR CPU 线程数（均衡最多 8，节能最多 2）")
+    conv.add_argument("--ocr-dpi", type=int, help="只限制识别 DPI，不降低输出底图 DPI（默认跟随渲染）")
+    conv.add_argument("--cache-ocr", action="store_true", help="在用户缓存目录保存 OCR 文字和坐标，重复转换时复用")
+
     # gui subcommand
     subparsers.add_parser("gui", help="启动桌面拖拽图形界面")
 
@@ -124,6 +132,10 @@ def _run_convert(args: argparse.Namespace) -> int:
         output_dir=args.output_dir,
         recursive=args.recursive,
         force=args.force,
+        performance=args.performance,
+        ocr_threads=args.ocr_threads,
+        ocr_dpi=args.ocr_dpi,
+        cache_ocr=args.cache_ocr,
     )
 
     files = discover_pdf_files(args.inputs, recursive=opts.recursive, skip_generated=True)
@@ -161,6 +173,10 @@ def _run_convert(args: argparse.Namespace) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "ocr_threads", None) is not None and args.ocr_threads < 1:
+        parser.error("--ocr-threads 必须为正整数")
+    if getattr(args, "ocr_dpi", None) is not None and not 72 <= args.ocr_dpi <= 600:
+        parser.error("--ocr-dpi 必须在 72 到 600 之间")
 
     if args.command == "gui":
         from pdfwork.gui import main as gui_main

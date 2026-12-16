@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
+import cv2
 import numpy as np
 import pymupdf
 
-from pdfwork.config import ConvertOptions, FileResult, PageOutcome
-from pdfwork.ocr_engine import lines_to_text, recognize_image
+from pdfwork.config import ConvertOptions, FileResult, PageOutcome, format_page_timing
+from pdfwork.ocr_engine import OcrLine, lines_to_text
+from pdfwork.ocr_page import recognize_page
 from pdfwork.pdf_builder import (
     build_layered_page,
     build_vector_page,
@@ -19,6 +23,7 @@ from pdfwork.pdf_builder import (
     save_optimized_pdf,
 )
 from pdfwork.pdf_inspector import (
+    SourceRasterInfo,
     extract_clean_text,
     inspect_page_raster_info,
     is_native_text_page,
@@ -85,8 +90,34 @@ def compute_output_pdf_path(input_pdf: Path, output_dir: Path | None = None) -> 
 
 def _render_page_to_rgb(page: pymupdf.Page, dpi: int) -> np.ndarray:
     pix = page.get_pixmap(dpi=dpi, alpha=False)
-    arr = np.frombuffer(pix.samples, dtype=np.uint8)
+    arr = np.frombuffer(pix.samples_mv, dtype=np.uint8)
     return arr.reshape(pix.height, pix.width, pix.n).copy()
+
+
+@dataclass
+class _Scan:
+    image: np.ndarray
+    angle: float
+    raster: SourceRasterInfo
+    ocr: Future[tuple[list[OcrLine], str]]
+
+
+def _prepare_page(
+    page: pymupdf.Page, opts: ConvertOptions, worker: ThreadPoolExecutor,
+) -> _Scan | None:
+    if opts.skip_native and not opts.force and is_native_text_page(page, min_chars=opts.native_min_chars):
+        return None
+    raster = inspect_page_raster_info(page)
+    image = _render_page_to_rgb(page, opts.dpi)
+    if opts.whiten_mode != "off":
+        image = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+    processed, angle = preprocess_page_image(image, whiten_mode=opts.whiten_mode, deskew=opts.deskew)
+    return _Scan(processed, angle, raster, worker.submit(recognize_page, processed, opts))
+
+
+def _can_prefetch(rect: pymupdf.Rect, dpi: int) -> bool:
+    # Avoid holding two high-resolution pages and float preprocessing buffers together.
+    return rect.width * rect.height * (dpi / 72) ** 2 <= 10_000_000
 
 
 def convert_pdf_file(
@@ -111,6 +142,7 @@ def convert_pdf_file(
 
     src_doc: pymupdf.Document | None = None
     out_doc: pymupdf.Document | None = None
+    worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pdfwork-ocr")
 
     try:
         src_doc = pymupdf.open(str(src_path))
@@ -121,6 +153,8 @@ def convert_pdf_file(
         if progress_callback:
             progress_callback(src_path.name, 0, total_pages, f"开始处理 {src_path.name} ({total_pages} 页)")
 
+        prepared: _Scan | None = None
+        prepared_index = -1
         for idx in range(total_pages):
             if cancel_event is not None and cancel_event.is_set():
                 result.cancelled = True
@@ -129,13 +163,11 @@ def convert_pdf_file(
                 return result
 
             src_page = src_doc[idx]
-            keep_native = (
-                opts.skip_native
-                and not opts.force
-                and is_native_text_page(src_page, min_chars=opts.native_min_chars)
-            )
+            # Only numpy arrays enter the worker. All MuPDF calls stay on this thread.
+            scan = prepared if prepared_index == idx else _prepare_page(src_page, opts, worker)
+            prepared = None
 
-            if keep_native:
+            if scan is None:
                 out_doc.insert_pdf(src_doc, from_page=idx, to_page=idx)
                 page_text = extract_clean_text(src_page)
                 result.native_pages += 1
@@ -144,14 +176,19 @@ def convert_pdf_file(
                 )
                 status = f"第 {idx + 1}/{total_pages} 页：保留已有原生文字"
             else:
-                raster_info = inspect_page_raster_info(src_page)
-                rgb_img = _render_page_to_rgb(src_page, dpi=opts.dpi)
-                processed, skew_angle = preprocess_page_image(
-                    rgb_img,
-                    whiten_mode=opts.whiten_mode,
-                    deskew=opts.deskew,
-                )
-                lines = recognize_image(processed)
+                if (
+                    opts.performance != "eco" and idx + 1 < total_pages
+                    and _can_prefetch(src_page.rect, opts.dpi)
+                    and _can_prefetch(src_doc[idx + 1].rect, opts.dpi)
+                    and not (cancel_event and cancel_event.is_set())
+                ):
+                    prepared_index = idx + 1
+                    prepared = _prepare_page(src_doc[prepared_index], opts, worker)
+                lines, backend = scan.ocr.result()
+                if cancel_event and cancel_event.is_set():
+                    result.cancelled = True
+                    return result
+                processed, skew_angle, raster_info = scan.image, scan.angle, scan.raster
                 page_text = lines_to_text(lines)
 
                 patch_count = 0
@@ -192,16 +229,22 @@ def convert_pdf_file(
                         line_count=len(lines),
                         skew_angle=skew_angle,
                         patch_count=patch_count,
+                        backend=backend,
                     )
                 )
                 extra = f"，纠偏 {skew_angle:+.1f}°" if abs(skew_angle) >= 0.4 else ""
                 if opts.mode == "vector" and patch_count > 0:
                     extra += f"，保留 {patch_count} 处图/公式贴片"
-                status = f"第 {idx + 1}/{total_pages} 页：OCR {len(lines)} 行{extra}"
+                status = f"第 {idx + 1}/{total_pages} 页：{backend}，{len(lines)} 行{extra}"
+                del processed, scan
 
             if progress_callback:
-                progress_callback(src_path.name, idx + 1, total_pages, status)
+                timing = format_page_timing(time.perf_counter() - t0, idx + 1, total_pages)
+                progress_callback(src_path.name, idx + 1, total_pages, f"{status}，{timing}")
 
+        if cancel_event and cancel_event.is_set():
+            result.cancelled = True
+            return result
         save_optimized_pdf(out_doc, out_pdf_path)
         result.output_pdf = out_pdf_path
 
@@ -216,6 +259,7 @@ def convert_pdf_file(
     except Exception as exc:
         result.error = f"{type(exc).__name__}: {exc}"
     finally:
+        worker.shutdown(wait=True, cancel_futures=True)
         if out_doc is not None:
             out_doc.close()
         if src_doc is not None:

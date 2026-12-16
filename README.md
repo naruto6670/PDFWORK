@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows-0078D6.svg)](#)
 
-一款 **Windows 原生、纯 CPU 轻量运行** 的 PDF 转换工具，将图片扫描件（中英混排、灰底阴影、折痕、轻度歪斜、双栏论文、表格、数学公式）批量转换为 **白底黑字、字符可选中复制、AI 可直接读取正文** 的原生 PDF。
+一款支持 **CPU 和 NVIDIA CUDA 加速** 的 PDF 转换工具，将图片扫描件（中英混排、灰底阴影、折痕、轻度歪斜、双栏论文、表格、数学公式）批量转换为 **白底黑字、字符可选中复制、AI 可直接读取正文** 的原生 PDF。
 
 ## 核心特性
 
@@ -14,7 +14,7 @@
 - **混合 PDF 智能直通**：自动检测每一页是否已具备足够原生文字，已有原生文字的页面原样复制不降质（传入 `--force` 可强制重识别）。
 - **双栏版面阅读顺序重排**：自动识别双栏文档中的中缝与通栏标题/页脚，按“标题 → 左栏 → 右栏 → 页脚”自然顺序排布隐藏文字层与导出文本。
 - **一键导出 AI 纯文本**：支持同步输出同名 `.md` 或 `.txt` 文件，直接投喂给大模型或知识库。
-- **纯 CPU 轻量无痛部署**：基于 `PyMuPDF` + `RapidOCR (ONNX Runtime)` + `OpenCV`，**无需安装 Tesseract、Poppler、Ghostscript 或 PyTorch**。首次运行自动下载数十 MB 轻量 ONNX OCR 模型到本地缓存，之后全程离线运行。
+- **本地 OCR** 使用 PyMuPDF、RapidOCR、ONNX Runtime 和 OpenCV。基础环境支持 CPU，Windows 用户可单独安装 CUDA 环境。首次运行按需下载 OCR 模型，之后识别可离线运行。
 - **CLI + 桌面拖拽双入口**：提供完整命令行工具与极简 Windows 拖拽小窗口，支持直接拖入多个 PDF 或文件夹批量处理。
 
 ## 工作流程
@@ -25,7 +25,7 @@ flowchart TD
     B -- "已有足够原生文字 (且未开启 --force)" --> C["原样直通复制到输出 PDF"]
     B -- "图片扫描页" --> D["PyMuPDF 高清渲染"]
     D --> E["光照均衡漂白 (白底黑字) + 轻度纠偏"]
-    E --> F["RapidOCR (ONNX CPU) 识别 + 双栏顺序重排"]
+    E --> F["RapidOCR (ONNX CPU / CUDA) 识别 + 双栏顺序重排"]
     F --> G{"转换模式"}
     G -- "layered (默认)" --> H["白底增强底图 + 透明对齐 CJK 文字层"]
     G -- "vector (可选)" --> I["纯白底原生矢量黑字 + 公式/插图贴片"]
@@ -53,6 +53,32 @@ uv sync
 > ```powershell
 > uv sync --default-index https://pypi.tuna.tsinghua.edu.cn/simple
 > ```
+
+### Windows 可选 GPU 加速
+
+有支持 CUDA 13 的 NVIDIA 驱动时，在项目根目录运行以下 PowerShell 脚本。首次安装需要下载约 1.2 GiB 运行库，脚本使用独立的 `.venv-gpu`，并用测试图验证识别。
+
+```powershell
+.\deploy\install-gpu.ps1
+```
+
+验证通过后，双击 `启动工具.bat` 会优先使用 GPU 环境。命令行请使用下方的解释器，普通 `uv run` 仍使用基础 CPU 环境。两个 ONNX Runtime 包共享文件，维护 GPU 环境时请用上述脚本，避免混装。
+
+```powershell
+.\.venv-gpu\Scripts\python.exe -m pdfwork.cli convert .\scanned.pdf --performance auto
+```
+
+| 性能模式 | 运行方式 |
+| --- | --- |
+| 自动（GPU 优先） `auto` | 使用 CUDA，缺少支持时用 CPU。GPU 初始化或推理失败时用 CPU 重试本页，本次运行后续页面沿用 CPU。 |
+| 均衡（CPU） `cpu` | 默认最多 8 个推理线程，可用 `--ocr-threads` 调整。 |
+| 节能（CPU） `eco` | 默认最多 2 个推理线程，PDF 转换不预读下一页。 |
+
+扫描 PDF 的自动和均衡模式会在识别当前页时准备下一页。超大页面会暂停预读以限制内存。日志显示实际识别设备和平均页耗时，剩余时间估算不含最终保存。
+
+默认保持识别分辨率。可用 `--ocr-dpi 180` 限制识别输入尺寸，输出底图仍按原有策略生成。小字和公式可能受影响，建议先抽查。
+
+勾选“本地缓存 OCR”或传入 `--cache-ocr` 后，转换扫描 PDF 会将识别文字和坐标以明文 JSON 保存在 `%LOCALAPPDATA%\PDFWork\ocr`。默认关闭。中断后用相同设置重新转换可复用已缓存的识别结果，仍会重新渲染和组装 PDF。关闭选项会跳过缓存读写，删除此目录可清空缓存。
 
 ### 使用方式 1：桌面拖拽窗口（扫描 PDF 净化转换）
 

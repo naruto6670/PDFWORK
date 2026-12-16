@@ -1,18 +1,24 @@
-"""Lightweight CPU OCR engine powered by RapidOCR (ONNX Runtime) with multi-column reading order."""
+"""RapidOCR with bounded CPU parallelism, optional CUDA and multi-column reading order."""
 
 from __future__ import annotations
 
+import logging
+import os
 import re
 import statistics
 import threading
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Sequence
 
 import cv2
 import numpy as np
 
+from pdfwork.config import Performance
+
 _ENGINE_LOCK = threading.Lock()
-_OCR_ENGINE: Any = None
+_CUDA_FAILED = False
+_CUDA = "CUDAExecutionProvider"
 
 _CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]")
 
@@ -43,18 +49,62 @@ class OcrLine:
         return 0.5 * (self.box[1] + self.box[3])
 
 
+@lru_cache(maxsize=1)
+def _make_engine(cuda: bool, threads: int) -> Any:
+    from rapidocr import RapidOCR
+
+    params: dict[str, Any] = {"EngineConfig.onnxruntime.intra_op_num_threads": threads}
+    if cuda:
+        import onnxruntime as ort
+
+        if hasattr(ort, "preload_dlls"):
+            ort.preload_dlls()
+        params.update({
+            "EngineConfig.onnxruntime.use_cuda": True,
+            # Retain FP32 precision for dense small characters.
+            "EngineConfig.onnxruntime.cuda_ep_cfg.use_tf32": 0,
+            # Scans have variable line widths. Avoid exhaustive tuning for each shape.
+            "EngineConfig.onnxruntime.cuda_ep_cfg.cudnn_conv_algo_search": "HEURISTIC",
+        })
+    return RapidOCR(params=params)
+
+
 def get_ocr_engine() -> Any:
-    """Lazily initialize and return the process-wide RapidOCR engine singleton."""
-    global _OCR_ENGINE
-    if _OCR_ENGINE is not None:
-        return _OCR_ENGINE
-
+    """Return the raw CPU engine for callers of the original public API."""
     with _ENGINE_LOCK:
-        if _OCR_ENGINE is None:
-            from rapidocr import RapidOCR
+        return _make_engine(False, min(os.cpu_count() or 1, 8))
 
-            _OCR_ENGINE = RapidOCR()
-    return _OCR_ENGINE
+
+def _cuda_active(engine: Any) -> bool:
+    # RapidOCR lazily creates the classifier/recognizer after a non-empty detection.
+    models = [getattr(engine, key, None) for key in ("text_det", "text_cls", "text_rec")]
+    return models[0] is not None and all(
+        model.session.session.get_providers()[:1] == [_CUDA]
+        for model in models if model is not None
+    )
+
+
+def _infer(bgr: np.ndarray, performance: Performance, threads: int | None) -> tuple[Any, str]:
+    import onnxruntime as ort
+
+    global _CUDA_FAILED
+    count = min(os.cpu_count() or 1, threads or (2 if performance == "eco" else 8))
+    # RapidOCR mutates detection/recognition settings during calls, including web requests.
+    with _ENGINE_LOCK:
+        if performance == "auto" and not _CUDA_FAILED and _CUDA in ort.get_available_providers():
+            try:
+                engine = _make_engine(True, count)
+                output = engine(bgr)
+                if _cuda_active(engine):
+                    return output, "GPU · CUDA"
+                raise RuntimeError("CUDA provider unavailable in OCR session")
+            except Exception as exc:
+                _CUDA_FAILED = True
+                _make_engine.cache_clear()
+                logging.getLogger(__name__).warning("CUDA 不可用，改用 CPU 重试本页 (%s)", exc)
+        fallback = performance == "auto" and _CUDA_FAILED
+        label = "回退 CPU" if fallback else "CPU"
+        return _make_engine(False, count)(bgr), f"{label} · {count} 线程"
 
 
 def _poly_to_bbox(poly: Sequence[Sequence[float]]) -> tuple[float, float, float, float]:
@@ -111,6 +161,17 @@ def recognize_image(
     sort_order: bool = True,
 ) -> list[OcrLine]:
     """Run RapidOCR on an RGB or grayscale numpy image and return recognized lines."""
+    return recognize_with_backend(image, min_score=min_score, sort_order=sort_order)[0]
+
+
+def recognize_with_backend(
+    image: np.ndarray,
+    *,
+    performance: Performance = "auto",
+    threads: int | None = None,
+    min_score: float = 0.30,
+    sort_order: bool = True,
+) -> tuple[list[OcrLine], str]:
     if image.ndim == 2:
         bgr = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
     elif image.shape[2] == 4:
@@ -118,15 +179,14 @@ def recognize_image(
     else:
         bgr = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
 
-    engine = get_ocr_engine()
-    result = engine(bgr)
+    result, backend = _infer(bgr, performance, threads)
     raw_lines = _parse_rapidocr_result(result)
     filtered = [ln for ln in raw_lines if ln.score >= min_score and ln.text.strip()]
 
     if sort_order and filtered:
         page_w = float(image.shape[1])
-        return sort_reading_order(filtered, page_width=page_w)
-    return filtered
+        filtered = sort_reading_order(filtered, page_width=page_w)
+    return filtered, backend
 
 
 def _sort_single_column(lines: Sequence[OcrLine]) -> list[OcrLine]:

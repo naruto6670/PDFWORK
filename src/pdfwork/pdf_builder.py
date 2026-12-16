@@ -91,13 +91,14 @@ def _encode_image_bytes(
                 "1", dither=Image.Dither.NONE
             )
             buf = io.BytesIO()
-            bw.save(buf, format="PNG", optimize=True)
+            bw.save(buf, format="PNG", compress_level=3)
             return buf.getvalue()
 
         if prefer_lossless:
             q_gray = _quantize_gray(gray, gray_levels) if 2 < gray_levels < 256 else gray
             png_buf = io.BytesIO()
-            Image.fromarray(q_gray, mode="L").save(png_buf, format="PNG", optimize=True)
+            png_image = Image.fromarray(q_gray, mode="L")
+            png_image.save(png_buf, format="PNG", compress_level=3)
             png_bytes = png_buf.getvalue()
 
             # Compare against grayscale JPEG so photo-heavy pages stay compact too.
@@ -106,6 +107,12 @@ def _encode_image_bytes(
                 jpg_buf, format="JPEG", quality=jpeg_quality, optimize=True
             )
             jpg_bytes = jpg_buf.getvalue()
+            # MuPDF recompresses PNG pixels on save. Only spend time optimizing
+            # the temporary PNG if it could change the choice of image format.
+            if len(png_bytes) > len(jpg_bytes):
+                png_buf = io.BytesIO()
+                png_image.save(png_buf, format="PNG", optimize=True)
+                png_bytes = png_buf.getvalue()
             return png_bytes if len(png_bytes) <= len(jpg_bytes) else jpg_bytes
 
         jpg_buf = io.BytesIO()

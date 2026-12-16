@@ -199,6 +199,8 @@ def preprocess_page_image(
 
     Returns ``(processed_image, applied_angle_degrees)``.
     """
+    if whiten_mode == "off" and not deskew:
+        return whiten_page(image, mode="off"), 0.0
     # Estimate skew on a whitened view so uneven scan shadows do not bias Otsu thresholding.
     cleaned_for_skew = whiten_page(image, mode="auto" if whiten_mode == "off" else whiten_mode)
     angle = estimate_skew_angle(cleaned_for_skew) if deskew else 0.0
